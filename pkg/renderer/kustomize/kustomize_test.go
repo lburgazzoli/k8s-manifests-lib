@@ -2,8 +2,12 @@ package kustomize_test
 
 import (
 	"context"
+	"fmt"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	jqmatcher "github.com/lburgazzoli/gomega-matchers/pkg/matchers/jq"
@@ -1018,6 +1022,51 @@ func TestSourceAnnotations(t *testing.T) {
 		g.Expect(foundResources).Should(HaveKeyWithValue("Deployment/backend", "components/backend/deployment.yaml"))
 		g.Expect(foundResources).Should(HaveKeyWithValue("Service/backend", "components/backend/service.yaml"))
 	})
+}
+
+func TestRemoteBaseCleanup(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is required to render a remote base")
+	}
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+
+	base := filepath.Join(t.TempDir(), "base.git")
+	writeFile(t, base, "kustomization.yaml", baseKustomization)
+	writeFile(t, base, "configmap.yaml", baseConfigMap)
+	for _, args := range [][]string{
+		{"init", "--quiet"},
+		{"add", "."},
+		{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--quiet", "-m", "Add base"},
+	} {
+		cmd := exec.CommandContext(t.Context(), git, args...) //nolint:gosec // Git receives only fixed test arguments.
+		cmd.Dir = base
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
+	}
+
+	cloneDir := t.TempDir()
+	t.Setenv("TMPDIR", cloneDir)
+	basePath := filepath.ToSlash(base)
+	if runtime.GOOS == "windows" {
+		t.Setenv("TMP", cloneDir)
+		basePath = "/" + basePath
+	}
+	baseURL := url.URL{Scheme: "file", Path: basePath, RawQuery: "submodules=false"}
+	overlay := t.TempDir()
+	writeFile(t, overlay, "kustomization.yaml", fmt.Sprintf("resources:\n- %q\n", baseURL.String()))
+
+	g := NewWithT(t)
+	renderer, err := kustomize.New([]kustomize.Source{{Path: overlay}}, kustomize.WithSourceAnnotations(true))
+	g.Expect(err).ToNot(HaveOccurred())
+
+	objects, err := renderer.Process(t.Context(), nil)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(objects).To(HaveLen(1))
+	g.Expect(objects[0].GetName()).To(Equal("app-config"))
+	g.Expect(os.ReadDir(cloneDir)).To(BeEmpty(), "remote clone should be removed after rendering")
 }
 
 func TestLoadRestrictions(t *testing.T) {

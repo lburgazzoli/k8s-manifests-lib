@@ -176,7 +176,20 @@ func (e *Engine) prepareFilesystem(
 		return nil, false, fmt.Errorf("failed to create union filesystem: %w", err)
 	}
 
-	return fs, addedOriginAnnotations, nil
+	return overlayFS{FileSystem: fs}, addedOriginAnnotations, nil
+}
+
+type overlayFS struct {
+	filesys.FileSystem
+}
+
+// RemoveAll lets Kustomize clean up the temporary Git clones it creates on disk.
+func (overlayFS) RemoveAll(path string) error {
+	if err := os.RemoveAll(path); err != nil {
+		return fmt.Errorf("remove temporary Git clone: %w", err)
+	}
+
+	return nil
 }
 
 // addSourceAnnotationsToObject adds source tracking annotations to a single unstructured object.
