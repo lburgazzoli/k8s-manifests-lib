@@ -18,6 +18,8 @@ const (
 	testContent1 = "content from memory"
 	testContent2 = "content from delegate"
 	testPattern  = "*.txt"
+	testCloneDir = "kustomize-clone"
+	testUserDir  = "app"
 )
 
 func TestUnionFS(t *testing.T) {
@@ -188,7 +190,55 @@ func TestUnionFS(t *testing.T) {
 		g.Expect(walked).Should(ConsistOf("file1.txt", "file2.txt"))
 	})
 
-	t.Run("should not allow RemoveAll", func(t *testing.T) {
+	t.Run("should remove a delegate path that memory does not hold", func(t *testing.T) {
+		g := NewWithT(t)
+		delegate := filesys.MakeFsOnDisk()
+		tmpDir := t.TempDir()
+		cloneDir := filepath.Join(tmpDir, testCloneDir)
+
+		err := delegate.MkdirAll(cloneDir)
+		g.Expect(err).ToNot(HaveOccurred())
+		err = delegate.WriteFile(filepath.Join(cloneDir, testFile1), []byte(testContent2))
+		g.Expect(err).ToNot(HaveOccurred())
+
+		ufs, err := unionfs.NewBuilder(delegate).
+			WithOverride(filepath.Join(tmpDir, testUserDir, testFile1), []byte(testContent1)).
+			Build()
+		g.Expect(err).ToNot(HaveOccurred())
+
+		err = ufs.RemoveAll(cloneDir)
+		g.Expect(err).ShouldNot(HaveOccurred())
+		g.Expect(delegate.Exists(cloneDir)).Should(BeFalse())
+		g.Expect(ufs.Exists(cloneDir)).Should(BeFalse())
+	})
+
+	t.Run("should not remove a path that memory holds", func(t *testing.T) {
+		g := NewWithT(t)
+		delegate := filesys.MakeFsOnDisk()
+		tmpDir := t.TempDir()
+		userDir := filepath.Join(tmpDir, testUserDir)
+		userFile := filepath.Join(userDir, testFile1)
+
+		err := delegate.MkdirAll(userDir)
+		g.Expect(err).ToNot(HaveOccurred())
+		err = delegate.WriteFile(userFile, []byte(testContent2))
+		g.Expect(err).ToNot(HaveOccurred())
+
+		ufs, err := unionfs.NewBuilder(delegate).
+			WithOverride(userFile, []byte(testContent1)).
+			Build()
+		g.Expect(err).ToNot(HaveOccurred())
+
+		err = ufs.RemoveAll(userDir)
+		g.Expect(err).Should(MatchError(unionfs.ErrRemoveAllNotSupported))
+		g.Expect(delegate.Exists(userFile)).Should(BeTrue())
+
+		content, err := ufs.ReadFile(userFile)
+		g.Expect(err).ShouldNot(HaveOccurred())
+		g.Expect(string(content)).Should(Equal(testContent1))
+	})
+
+	t.Run("should ignore a missing path on RemoveAll", func(t *testing.T) {
 		g := NewWithT(t)
 		delegate := filesys.MakeFsInMemory()
 
@@ -196,8 +246,7 @@ func TestUnionFS(t *testing.T) {
 		g.Expect(err).ToNot(HaveOccurred())
 
 		err = ufs.RemoveAll(testFile1)
-		g.Expect(err).Should(HaveOccurred())
-		g.Expect(err.Error()).Should(ContainSubstring("RemoveAll not supported"))
+		g.Expect(err).ShouldNot(HaveOccurred())
 	})
 
 	t.Run("should create directories in memory layer", func(t *testing.T) {

@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	// ErrRemoveAllNotSupported is returned when RemoveAll is called on a union filesystem.
+	// ErrRemoveAllNotSupported is returned when RemoveAll is called on a path that the memory layer holds.
 	ErrRemoveAllNotSupported = errors.New("RemoveAll not supported on union filesystem")
 )
 
@@ -46,8 +46,17 @@ func (u *unionFS) MkdirAll(path string) error {
 	return u.memory.MkdirAll(toMemoryPath(path))
 }
 
-func (u *unionFS) RemoveAll(_ string) error {
-	return ErrRemoveAllNotSupported
+// RemoveAll removes a path that only the delegate holds.
+// Kustomize calls it to remove the temporary git clone of a remote base,
+// which the git cloner writes directly to disk.
+// A path that the memory layer holds, such as a directory with an override,
+// is refused so that the delegate copy under the override is never removed.
+func (u *unionFS) RemoveAll(path string) error {
+	if u.memory.Exists(toMemoryPath(path)) {
+		return ErrRemoveAllNotSupported
+	}
+
+	return u.delegate.RemoveAll(path)
 }
 
 func (u *unionFS) Create(path string) (filesys.File, error) {
